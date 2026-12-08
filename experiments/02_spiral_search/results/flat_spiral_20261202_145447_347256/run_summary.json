@@ -1,0 +1,10 @@
+{
+    "mode": "flat_spiral",
+    "outcome": "ERROR",
+    "controller_acknowledged": false,
+    "controller_terminal_state_received": false,
+    "final_state": null,
+    "final_fault": null,
+    "error": "Baseline force 2.310 N exceeds 2.000 N. Check external contact and payload.",
+    "samples": 1000
+}

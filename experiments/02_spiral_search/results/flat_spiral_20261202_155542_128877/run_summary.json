@@ -1,0 +1,12 @@
+{
+    "mode": "flat_spiral",
+    "settle_mode": "regulated_position",
+    "outcome": "ERROR",
+    "controller_acknowledged": true,
+    "controller_terminal_state_received": false,
+    "final_state": null,
+    "final_fault": null,
+    "hole_found": null,
+    "error": "Host torque limit exceeded",
+    "samples": 41219
+}

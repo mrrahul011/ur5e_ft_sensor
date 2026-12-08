@@ -1,0 +1,418 @@
+
+def spiral_search():
+
+    # ==========================================
+    # CONFIGURATION - populated by Python
+    # ==========================================
+
+    MODE = 0
+
+    APPROACH_V = 0.00025
+    APPROACH_A = 0.02
+    APPROACH_DISTANCE = 0.005
+    APPROACH_TIMEOUT = 25.0
+
+    CONTACT_FORCE = 5.0
+    TARGET_FORCE = 5.0
+    HOLD_TIME = 5.0
+    SETTLE_TIMEOUT = 5.0
+    FORCE_TOL = 1.5
+
+    PITCH = 0.0005
+    MAX_RADIUS = 0.003
+    SEARCH_V = 0.001
+    SEARCH_TIMEOUT = 150.0
+
+    ENTRY_DEPTH = 0.0005
+    ENTRY_TIME = 0.1
+
+    MAX_DZ = 0.0015
+    MAX_VZ = 0.001
+
+    MAX_FX = 8.0
+    MAX_FY = 8.0
+    MAX_FZ = 12.0
+    MAX_F = 15.0
+
+    MAX_TX = 0.8
+    MAX_TY = 0.8
+    MAX_TZ = 0.8
+
+    DAMPING = 0.5
+    GAIN = 0.5
+    STOP_A = 0.5
+    POST_TIME = 2.0
+
+    DT = get_steptime()
+    PI = 3.141592653589793
+
+    # ==========================================
+    # STATE VARIABLES
+    # ==========================================
+
+    global fault = 0
+    global guard_active = True
+    global contact_valid = False
+    global contact_pose = p[0,0,0,0,0,0]
+    global phase = 1
+    global force_active = False
+    global elapsed = 0.0
+
+    write_output_integer_register(36, 1)
+    write_output_integer_register(37, 0)
+    write_output_integer_register(38, 0)
+
+    # ==========================================
+    # CONTINUOUS PROCESS GUARD
+    # ==========================================
+
+    thread process_guard():
+
+        while guard_active:
+
+            w = get_tcp_force()
+            pose_now = get_actual_tcp_pose()
+
+            total_force = sqrt(
+                w[0]*w[0] +
+                w[1]*w[1] +
+                w[2]*w[2]
+            )
+
+            if fault == 0:
+
+                if abs(w[0]) > MAX_FX or abs(w[1]) > MAX_FY or abs(w[2]) > MAX_FZ:
+                    global fault = 10
+
+                elif total_force > MAX_F:
+                    global fault = 11
+
+                elif abs(w[3]) > MAX_TX or abs(w[4]) > MAX_TY or abs(w[5]) > MAX_TZ:
+                    global fault = 12
+
+                elif contact_valid:
+
+                    dz = contact_pose[2] - pose_now[2]
+
+                    if abs(dz) > MAX_DZ:
+                        global fault = 13
+                    end
+
+                    dx = pose_now[0] - contact_pose[0]
+                    dy = pose_now[1] - contact_pose[1]
+
+                    if sqrt(dx*dx + dy*dy) > MAX_RADIUS + 0.001:
+                        global fault = 14
+                    end
+
+                end
+            end
+
+            global elapsed = elapsed + DT
+
+            sync()
+
+        end
+
+    end
+
+    # ==========================================
+    # FORCE MODE HELPER
+    # ==========================================
+
+    def apply_force():
+
+        force_mode(
+            p[0,0,0,0,0,0],
+            [0,0,1,0,0,0],
+            [0,0,-TARGET_FORCE,0,0,0],
+            2,
+            [0.002,0.002,MAX_VZ,0.05,0.05,0.05]
+        )
+
+    end
+
+    # ==========================================
+    # SENSOR ZEROING
+    # ==========================================
+
+    sleep(1.0)
+    zero_ftsensor()
+    sleep(0.5)
+
+    start_pose = get_actual_tcp_pose()
+
+    guard_thread = run process_guard()
+
+    # ==========================================
+    # PHASE 2: SURFACE APPROACH
+    # ==========================================
+
+    global phase = 2
+    write_output_integer_register(36, 2)
+
+    approach_start = elapsed
+    contact_detected = False
+
+    while fault == 0 and not contact_detected:
+
+        current_pose = get_actual_tcp_pose()
+        wrench = get_tcp_force()
+
+        travel = start_pose[2] - current_pose[2]
+
+        if wrench[2] >= CONTACT_FORCE:
+
+            contact_detected = True
+
+        elif travel >= APPROACH_DISTANCE:
+
+            global fault = 20
+
+        elif elapsed - approach_start >= APPROACH_TIMEOUT:
+
+            global fault = 21
+
+        else:
+
+            speedl(
+                [0,0,-APPROACH_V,0,0,0],
+                APPROACH_A,
+                DT
+            )
+
+        end
+
+    end
+
+    stopl(STOP_A)
+
+    # ==========================================
+    # PHASE 3: CONTACT CONFIRMED
+    # ==========================================
+
+    if contact_detected and fault == 0:
+
+        global contact_pose = get_actual_tcp_pose()
+        global contact_valid = True
+
+        global phase = 3
+        write_output_integer_register(36, 3)
+
+        force_mode_set_damping(DAMPING)
+        force_mode_set_gain_scaling(GAIN)
+
+        global force_active = True
+
+        # ======================================
+        # PHASE 4: FORCE REGULATION
+        # ======================================
+
+        global phase = 4
+        write_output_integer_register(36, 4)
+
+        settle_start = elapsed
+        stable_time = 0.0
+        force_stable = False
+
+        while fault == 0 and not force_stable:
+
+            apply_force()
+
+            wrench = get_tcp_force()
+
+            if abs(wrench[2] - TARGET_FORCE) <= FORCE_TOL:
+
+                stable_time = stable_time + DT
+
+            else:
+
+                stable_time = 0.0
+
+            end
+
+            if stable_time >= 0.5:
+
+                force_stable = True
+
+            elif elapsed - settle_start >= SETTLE_TIMEOUT:
+
+                global fault = 22
+
+            end
+
+            sync()
+
+        end
+
+        # ======================================
+        # MODE 0: STATIONARY FORCE HOLD
+        # ======================================
+
+        if MODE == 0 and fault == 0:
+
+            hold_start = elapsed
+
+            while fault == 0 and elapsed - hold_start < HOLD_TIME:
+
+                apply_force()
+                sync()
+
+            end
+
+        end
+
+        # ======================================
+        # MODES 1 AND 2: SPIRAL SEARCH
+        # ======================================
+
+        if MODE != 0 and fault == 0:
+
+            global phase = 5
+            write_output_integer_register(36, 5)
+
+            center = get_actual_tcp_pose()
+
+            theta = 0.0
+            b = PITCH / (2.0 * PI)
+            radius = 0.0
+
+            search_start = elapsed
+
+            entry_timer = 0.0
+            hole_found = False
+            search_complete = False
+
+            while fault == 0 and not hole_found and not search_complete:
+
+                actual = get_actual_tcp_pose()
+
+                depth = center[2] - actual[2]
+
+                # Hole-entry candidate
+                if MODE == 2:
+
+                    if depth >= ENTRY_DEPTH:
+
+                        entry_timer = entry_timer + DT
+
+                    else:
+
+                        entry_timer = 0.0
+
+                    end
+
+                    if entry_timer >= ENTRY_TIME:
+
+                        hole_found = True
+
+                    end
+
+                end
+
+                if elapsed - search_start >= SEARCH_TIMEOUT:
+
+                    global fault = 23
+
+                elif radius >= MAX_RADIUS:
+
+                    search_complete = True
+
+                end
+
+                if fault == 0 and not hole_found and not search_complete:
+
+                    # Constant tangential path velocity
+
+                    theta_dot = SEARCH_V / sqrt(
+                        b*b + radius*radius
+                    )
+
+                    vx = b * theta_dot * (
+                        cos(theta) - theta*sin(theta)
+                    )
+
+                    vy = b * theta_dot * (
+                        sin(theta) + theta*cos(theta)
+                    )
+
+                    apply_force()
+
+                    speedl(
+                        [vx,vy,0,0,0,0],
+                        0.02,
+                        DT
+                    )
+
+                    theta = theta + theta_dot*DT
+                    radius = b*theta
+
+                    write_output_integer_register(
+                        38,
+                        floor(radius*1000000)
+                    )
+
+                end
+
+            end
+
+            if hole_found and fault == 0:
+
+                global phase = 6
+                write_output_integer_register(36, 6)
+
+            elif search_complete and MODE == 2 and fault == 0:
+
+                global fault = 24
+
+            end
+
+        end
+
+    end
+
+    # ==========================================
+    # CONTROLLED TERMINATION
+    # ==========================================
+
+    if force_active:
+
+        end_force_mode()
+        global force_active = False
+
+    end
+
+    stopl(STOP_A)
+
+    # Keep process guard active after stopping
+
+    post_start = elapsed
+
+    while elapsed - post_start < POST_TIME:
+
+        sync()
+
+    end
+
+    global guard_active = False
+    join guard_thread
+
+    # ==========================================
+    # FINAL STATUS
+    # ==========================================
+
+    write_output_integer_register(37, fault)
+
+    if fault == 0:
+
+        write_output_integer_register(36, 7)
+        textmsg("EXPERIMENT COMPLETED")
+
+    else:
+
+        write_output_integer_register(36, 99)
+        textmsg("EXPERIMENT ABORTED. CODE: ", fault)
+
+    end
+
+end

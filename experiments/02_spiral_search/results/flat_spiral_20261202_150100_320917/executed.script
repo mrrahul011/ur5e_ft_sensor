@@ -1,0 +1,225 @@
+
+def spiral_search():
+
+    global MODE = 1
+
+    global APPROACH_V = 0.00025
+    global APPROACH_A = 0.02
+    global APPROACH_DISTANCE = 0.005
+    global APPROACH_TIMEOUT = 25.0
+
+    global CONTACT_FORCE = 5.0
+    global TARGET_FORCE = 5.0
+    global HOLD_TIME = 5.0
+    global SETTLE_TIMEOUT = 5.0
+    global FORCE_TOL = 1.5
+
+    global PITCH = 0.0005
+    global MAX_RADIUS = 0.003
+    global SEARCH_V = 0.001
+    global SEARCH_TIMEOUT = 150.0
+
+    global ENTRY_DEPTH = 0.0005
+    global ENTRY_TIME = 0.1
+
+    global MAX_DZ = 0.0015
+    global MAX_VZ = 0.001
+
+    global MAX_FX = 8.0
+    global MAX_FY = 8.0
+    global MAX_FZ = 12.0
+    global MAX_F = 15.0
+
+    global MAX_TX = 0.8
+    global MAX_TY = 0.8
+    global MAX_TZ = 0.8
+
+    global DAMPING = 0.5
+    global GAIN = 0.5
+    global STOP_A = 0.5
+    global POST_TIME = 2.0
+
+    global DT = get_steptime()
+    global PI = 3.141592653589793
+
+    global BASE_F = 5.0
+    global BASE_T = 0.2
+    global DIAGNOSTIC = 0
+
+    def load_fault():
+        local w = get_tcp_force()
+        if abs(w[0]) > MAX_FX or abs(w[1]) > MAX_FY or abs(w[2]) > MAX_FZ:
+            return 10
+        end
+        if sqrt(w[0]*w[0]+w[1]*w[1]+w[2]*w[2]) > MAX_F:
+            return 11
+        end
+        if abs(w[3]) > MAX_TX or abs(w[4]) > MAX_TY or abs(w[5]) > MAX_TZ:
+            return 12
+        end
+        return 0
+    end
+
+    def baseline_ok():
+        local w = get_tcp_force()
+        local v = get_actual_tcp_speed()
+        return sqrt(w[0]*w[0]+w[1]*w[1]+w[2]*w[2]) <= BASE_F and sqrt(w[3]*w[3]+w[4]*w[4]+w[5]*w[5]) <= BASE_T and sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]) <= 0.0005 and sqrt(v[3]*v[3]+v[4]*v[4]+v[5]*v[5]) <= 0.005
+    end
+
+    def finish(code):
+        write_output_integer_register(37, code)
+        if code == 0:
+            write_output_integer_register(36, 7)
+        else:
+            write_output_integer_register(36, 99)
+        end
+    end
+
+    write_output_integer_register(37, 0)
+    write_output_integer_register(38, 0)
+    write_output_integer_register(39, 1799801617)
+    write_output_integer_register(36, 1)
+    if DIAGNOSTIC == 1:
+        write_output_integer_register(36, 104)
+        return False
+    end
+    sleep(1.0)
+    if not baseline_ok():
+        finish(25)
+        return False
+    end
+    zero_ftsensor()
+    sleep(0.5)
+    local i = 0
+    while i < 100:
+        if not baseline_ok():
+            finish(26)
+            return False
+        end
+        i = i+1
+        sync()
+    end
+    if DIAGNOSTIC == 2:
+        write_output_integer_register(36, 105)
+        return False
+    end
+    local origin = get_actual_tcp_pose()
+    local elapsed = 0.0
+    local fault = 0
+    local w = get_tcp_force()
+    write_output_integer_register(36, 2)
+    while w[2] < CONTACT_FORCE and fault == 0:
+        local q = get_actual_tcp_pose()
+        fault = load_fault()
+        if origin[2]-q[2] >= APPROACH_DISTANCE:
+            fault = 20
+        elif elapsed >= APPROACH_TIMEOUT:
+            fault = 21
+        end
+        if fault == 0:
+            speedl([0,0,-APPROACH_V,0,0,0], APPROACH_A, DT)
+            elapsed = elapsed+DT
+            w = get_tcp_force()
+        end
+    end
+    stopl(STOP_A)
+    if fault == 0:
+        fault = load_fault()
+    end
+    if fault != 0:
+        finish(fault)
+        return False
+    end
+    write_output_integer_register(36, 3)
+    local contact = get_actual_tcp_pose()
+    force_mode_set_damping(DAMPING)
+    force_mode_set_gain_scaling(GAIN)
+    local stable = 0.0
+    elapsed = 0.0
+    local theta = 0.0
+    local b = PITCH/(2*PI)
+    local radius = 0.0
+    local entry = 0.0
+    local stage = 8
+    local center = contact
+    local done = False
+    write_output_integer_register(36, stage)
+    while not done and fault == 0:
+        local q = get_actual_tcp_pose()
+        w = get_tcp_force()
+        fault = load_fault()
+        if abs(q[2]-contact[2]) > MAX_DZ:
+            fault = 13
+        elif sqrt((q[0]-contact[0])*(q[0]-contact[0])+(q[1]-contact[1])*(q[1]-contact[1])) > MAX_RADIUS+0.001:
+            fault = 14
+        end
+        local vx = 0.0
+        local vy = 0.0
+        if stage == 8:
+            if abs(w[2]-TARGET_FORCE) <= FORCE_TOL:
+                stable = stable+DT
+            else:
+                stable = 0.0
+            end
+            if stable >= 0.5:
+                stage = 4
+                elapsed = 0.0
+                write_output_integer_register(36, stage)
+            elif elapsed >= SETTLE_TIMEOUT:
+                fault = 22
+            end
+        elif stage == 4:
+            if elapsed >= HOLD_TIME:
+                if MODE == 0:
+                    done = True
+                else:
+                    stage = 5
+                    center = q
+                    elapsed = 0.0
+                    write_output_integer_register(36, stage)
+                end
+            end
+        elif stage == 5:
+            if MODE == 2 and center[2]-q[2] >= ENTRY_DEPTH:
+                entry = entry+DT
+            else:
+                entry = 0.0
+            end
+            if entry >= ENTRY_TIME:
+                write_output_integer_register(36, 6)
+                done = True
+            elif elapsed >= SEARCH_TIMEOUT:
+                fault = 23
+            elif radius >= MAX_RADIUS:
+                if MODE == 2:
+                    fault = 24
+                else:
+                    done = True
+                end
+            else:
+                local rate = SEARCH_V/sqrt(b*b+radius*radius)
+                vx = b*rate*(cos(theta)-theta*sin(theta))
+                vy = b*rate*(sin(theta)+theta*cos(theta))
+                theta = theta+rate*DT
+                radius = b*theta
+                write_output_integer_register(38, floor(radius*1000000))
+            end
+        end
+        if not done and fault == 0:
+            force_mode(p[0,0,0,0,0,0], [0,0,1,0,0,0], [0,0,-TARGET_FORCE,0,0,0], 2, [0.002,0.002,MAX_VZ,0.05,0.05,0.05])
+            speedl([vx,vy,0,0,0,0], 0.02, DT)
+            elapsed = elapsed+DT
+        end
+    end
+    end_force_mode()
+    stopl(STOP_A)
+    elapsed = 0.0
+    while elapsed < POST_TIME:
+        if fault == 0:
+            fault = load_fault()
+        end
+        elapsed = elapsed+DT
+        sync()
+    end
+    finish(fault)
+end

@@ -1,0 +1,409 @@
+def spiral_search():
+
+    global MODE = 0
+
+    global APPROACH_V = 0.00025
+    global APPROACH_A = 0.02
+    global APPROACH_DISTANCE = 0.005
+    global APPROACH_TIMEOUT = 25.0
+
+    global CONTACT_FORCE = 5.0
+    global TARGET_FORCE = 5.0
+    global HOLD_TIME = 5.0
+    global SETTLE_TIMEOUT = 8.0
+    global FORCE_TOL = 2.0
+
+    # Settle mode: 0 = average (force mode, windowed mean/std check)
+    #              1 = timed_force (force mode, fixed wait, then band check)
+    #              2 = timed_position (no force mode, hold position, fixed wait,
+    #                  band check, spiral in position control)
+    global SETTLE_MODE = 0
+    global SETTLE_WINDOW = 0.5
+    global SETTLE_MAX_STD = 1.0
+    global BYPASS_WAIT = 10.0
+    global BYPASS_TOL = 2.0
+    global SETTLE_WINDOWS = 3
+    global HOLD_MAX_STD = 1.5
+
+    global PITCH = 0.0005
+    global MAX_RADIUS = 0.003
+    global SEARCH_V = 0.0005
+    global SEARCH_A = 0.02
+    global SEARCH_TIMEOUT = 180.0
+
+    global ONSET_DEPTH = 0.0002
+    global FORCE_DROP = 2.5
+    global ONSET_TIME = 0.02
+    global ENTRY_DEPTH = 0.0005
+    global ENTRY_TIME = 0.1
+    global CONFIRM_TIMEOUT = 1.0
+
+    global MAX_DZ = 0.0015
+    global MAX_VZ = 0.0003
+
+    global MAX_FX = 8.0
+    global MAX_FY = 8.0
+    global MAX_FZ = 12.0
+    global MAX_F = 15.0
+
+    global MAX_TX = 0.8
+    global MAX_TY = 0.8
+    global MAX_TZ = 0.8
+
+    global DAMPING = 0.9
+    global STOP_A = 0.5
+    global POST_TIME = 2.0
+
+    global DT = get_steptime()
+    global PI = 3.141592653589793
+
+    global PRE_F = 5.0
+    global PRE_T = 0.2
+    global POST_F = 1.0
+    global POST_T = 0.1
+    global DIAGNOSTIC = 0
+
+    # ------------------------------------------------------------
+    # Helpers (use only globals and their own locals)
+    # ------------------------------------------------------------
+
+    def load_fault():
+        lw = get_tcp_force()
+        if norm(lw[0]) > MAX_FX or norm(lw[1]) > MAX_FY or norm(lw[2]) > MAX_FZ:
+            return 10
+        end
+        if sqrt(lw[0]*lw[0]+lw[1]*lw[1]+lw[2]*lw[2]) > MAX_F:
+            return 11
+        end
+        if norm(lw[3]) > MAX_TX or norm(lw[4]) > MAX_TY or norm(lw[5]) > MAX_TZ:
+            return 12
+        end
+        return 0
+    end
+
+    def wrench_quiet(force_limit, torque_limit):
+        bw = get_tcp_force()
+        bv = get_actual_tcp_speed()
+        f_ok = sqrt(bw[0]*bw[0]+bw[1]*bw[1]+bw[2]*bw[2]) <= force_limit
+        t_ok = sqrt(bw[3]*bw[3]+bw[4]*bw[4]+bw[5]*bw[5]) <= torque_limit
+        v_ok = sqrt(bv[0]*bv[0]+bv[1]*bv[1]+bv[2]*bv[2]) <= 0.0005
+        r_ok = sqrt(bv[3]*bv[3]+bv[4]*bv[4]+bv[5]*bv[5]) <= 0.005
+        return f_ok and t_ok and v_ok and r_ok
+    end
+
+    # ------------------------------------------------------------
+    # All main-program variables declared once, here
+    # ------------------------------------------------------------
+
+    fault = 0
+    stop_here = False
+    hole_found = 0
+    i = 0
+    origin = get_actual_tcp_pose()
+    contact = origin
+    center = origin
+    q = origin
+    w = get_tcp_force()
+    elapsed = 0.0
+    stable = 0.0
+    theta = 0.0
+    b = PITCH/(2*PI)
+    radius = 0.0
+    rate = 0.0
+    vx = 0.0
+    vy = 0.0
+    onset = 0.0
+    entry = 0.0
+    confirm = 0.0
+    depth = 0.0
+    stage = 0
+    done = False
+    in_force_mode = False
+    win_t = 0.0
+    win_n = 0
+    win_sum = 0.0
+    win_sq = 0.0
+    win_mean = 0.0
+    win_var = 0.0
+    win_ready = False
+    win_count = 0
+    good = 0
+
+    write_output_integer_register(37, 0)
+    write_output_integer_register(38, 0)
+    write_output_integer_register(40, 0)
+    write_output_integer_register(41, 0)
+    write_output_integer_register(42, 0)
+    write_output_integer_register(39, 102741198)
+    write_output_integer_register(36, 1)
+
+    # Diagnostic 1: full program compiled and started, no motion.
+    if DIAGNOSTIC == 1:
+        write_output_integer_register(36, 104)
+        textmsg("SPIRAL DIAGNOSTIC: COMPILE OK")
+        stop_here = True
+    end
+
+    # ------------------------------------------------------------
+    # Pre-zero check, zero, post-zero check
+    # ------------------------------------------------------------
+
+    if not stop_here:
+        sleep(1.0)
+        if not wrench_quiet(PRE_F, PRE_T):
+            fault = 25
+        end
+    end
+
+    if not stop_here and fault == 0:
+        zero_ftsensor()
+        sleep(0.5)
+        i = 0
+        while i < 100 and fault == 0:
+            if not wrench_quiet(POST_F, POST_T):
+                fault = 26
+            end
+            i = i+1
+            sync()
+        end
+    end
+
+    # Diagnostic 2: zeroing verified, no motion.
+    if not stop_here and fault == 0 and DIAGNOSTIC == 2:
+        write_output_integer_register(36, 105)
+        textmsg("SPIRAL DIAGNOSTIC: ZERO OK")
+        stop_here = True
+    end
+
+    # ------------------------------------------------------------
+    # Approach until contact (position control)
+    # ------------------------------------------------------------
+
+    if not stop_here and fault == 0:
+        origin = get_actual_tcp_pose()
+        elapsed = 0.0
+        w = get_tcp_force()
+        write_output_integer_register(36, 2)
+        while w[2] < CONTACT_FORCE and fault == 0:
+            q = get_actual_tcp_pose()
+            fault = load_fault()
+            if fault == 0:
+                if origin[2]-q[2] >= APPROACH_DISTANCE:
+                    fault = 20
+                elif elapsed >= APPROACH_TIMEOUT:
+                    fault = 21
+                end
+            end
+            if fault == 0:
+                speedl([0, 0, -APPROACH_V, 0, 0, 0], APPROACH_A, DT)
+                elapsed = elapsed+DT
+                w = get_tcp_force()
+            end
+        end
+        stopl(STOP_A)
+        if fault == 0:
+            fault = load_fault()
+        end
+    end
+
+    # ------------------------------------------------------------
+    # Force mode: settle -> hold -> spiral -> hole confirmation
+    # Stages: 8 settle, 4 hold, 5 spiral, 9 entry candidate, 6 entry
+    # ------------------------------------------------------------
+
+    if not stop_here and fault == 0:
+        write_output_integer_register(36, 3)
+        contact = get_actual_tcp_pose()
+        center = contact
+        force_mode_set_damping(DAMPING)
+        force_mode_set_gain_scaling(0.25)
+        if SETTLE_MODE != 2:
+            # Z compliant (push down with TARGET_FORCE), X/Y/rotations follow speedl.
+            force_mode(p[0, 0, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0], [0, 0, -TARGET_FORCE, 0, 0, 0], 2, [0.002, 0.002, MAX_VZ, 0.05, 0.05, 0.05])
+            in_force_mode = True
+        end
+
+        elapsed = 0.0
+        stage = 8
+        write_output_integer_register(36, stage)
+
+        while not done and fault == 0:
+            q = get_actual_tcp_pose()
+            w = get_tcp_force()
+            fault = load_fault()
+            if fault == 0:
+                if norm(q[2]-contact[2]) > MAX_DZ:
+                    fault = 13
+                elif sqrt((q[0]-contact[0])*(q[0]-contact[0])+(q[1]-contact[1])*(q[1]-contact[1])) > MAX_RADIUS+0.001:
+                    fault = 14
+                end
+            end
+
+            vx = 0.0
+            vy = 0.0
+
+            # Fz statistics over fixed windows (settle and hold stages).
+            # Judge each window's mean and spread, not single samples.
+            win_ready = False
+            if fault == 0 and (stage == 8 or stage == 4):
+                win_t = win_t+DT
+                win_n = win_n+1
+                win_sum = win_sum+w[2]
+                win_sq = win_sq+w[2]*w[2]
+                if win_t >= SETTLE_WINDOW:
+                    win_mean = win_sum/win_n
+                    win_var = win_sq/win_n-win_mean*win_mean
+                    if win_var < 0:
+                        win_var = 0.0
+                    end
+                    win_ready = True
+                    win_count = win_count+1
+                    write_output_integer_register(41, floor(win_mean*1000))
+                    write_output_integer_register(42, floor(sqrt(win_var)*1000))
+                    win_t = 0.0
+                    win_n = 0
+                    win_sum = 0.0
+                    win_sq = 0.0
+                end
+            end
+
+            if fault == 0:
+                if stage == 8:
+                    if SETTLE_MODE == 0:
+                        # Ignore the first window (leftover approach preload),
+                        # then require SETTLE_WINDOWS good windows in a row.
+                        if win_ready and win_count > 1:
+                            if norm(win_mean-TARGET_FORCE) <= FORCE_TOL and sqrt(win_var) <= SETTLE_MAX_STD:
+                                good = good+1
+                            else:
+                                good = 0
+                            end
+                        end
+                        if good >= SETTLE_WINDOWS:
+                            stage = 4
+                            elapsed = 0.0
+                            write_output_integer_register(36, stage)
+                        elif elapsed >= SETTLE_TIMEOUT:
+                            fault = 22
+                        end
+                    else:
+                        # Fallback: wait a fixed time, then require only the
+                        # window mean to be inside TARGET_FORCE +- BYPASS_TOL.
+                        if win_ready and elapsed >= BYPASS_WAIT:
+                            if norm(win_mean-TARGET_FORCE) <= BYPASS_TOL:
+                                stage = 4
+                                elapsed = 0.0
+                                write_output_integer_register(36, stage)
+                            else:
+                                fault = 27
+                            end
+                        end
+                    end
+
+                elif stage == 4:
+                    # Unstable contact (bouncing) during the hold aborts the run.
+                    if win_ready and sqrt(win_var) > HOLD_MAX_STD:
+                        fault = 28
+                    elif elapsed >= HOLD_TIME:
+                        if MODE == 0:
+                            done = True
+                        else:
+                            stage = 5
+                            center = get_actual_tcp_pose()
+                            elapsed = 0.0
+                            onset = 0.0
+                            write_output_integer_register(36, stage)
+                        end
+                    end
+
+                elif stage == 5:
+                    depth = center[2]-q[2]
+                    # Hole onset: peg starts dropping, or loses support force.
+                    if MODE == 2 and (depth >= ONSET_DEPTH or w[2] <= TARGET_FORCE-FORCE_DROP):
+                        onset = onset+DT
+                    else:
+                        onset = 0.0
+                    end
+
+                    if onset >= ONSET_TIME:
+                        # Stop lateral motion immediately; confirm with Z only.
+                        if not in_force_mode:
+                            # Position-control fallback: switch on Z compliance
+                            # so the peg can actually drop into the hole.
+                            force_mode(p[0, 0, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0], [0, 0, -TARGET_FORCE, 0, 0, 0], 2, [0.002, 0.002, MAX_VZ, 0.05, 0.05, 0.05])
+                            in_force_mode = True
+                        end
+                        stage = 9
+                        confirm = 0.0
+                        entry = 0.0
+                        write_output_integer_register(36, stage)
+                    elif elapsed >= SEARCH_TIMEOUT:
+                        fault = 23
+                    elif radius >= MAX_RADIUS:
+                        if MODE == 2:
+                            fault = 24
+                        else:
+                            done = True
+                        end
+                    else:
+                        rate = SEARCH_V/sqrt(b*b+radius*radius)
+                        vx = b*rate*(cos(theta)-theta*sin(theta))
+                        vy = b*rate*(sin(theta)+theta*cos(theta))
+                        theta = theta+rate*DT
+                        radius = b*theta
+                        write_output_integer_register(38, floor(radius*1000000))
+                    end
+
+                elif stage == 9:
+                    depth = center[2]-q[2]
+                    confirm = confirm+DT
+                    if depth >= ENTRY_DEPTH:
+                        entry = entry+DT
+                    else:
+                        entry = 0.0
+                    end
+                    if entry >= ENTRY_TIME:
+                        hole_found = 1
+                        stage = 6
+                        write_output_integer_register(40, 1)
+                        write_output_integer_register(36, stage)
+                        done = True
+                    elif confirm >= CONFIRM_TIMEOUT:
+                        # False onset (surface feature / force noise): resume spiral.
+                        stage = 5
+                        onset = 0.0
+                        write_output_integer_register(36, stage)
+                    end
+                end
+            end
+
+            if not done and fault == 0:
+                speedl([vx, vy, 0, 0, 0, 0], SEARCH_A, DT)
+                elapsed = elapsed+DT
+            end
+        end
+    end
+
+    if in_force_mode:
+        end_force_mode()
+    end
+
+    if not stop_here:
+        stopl(STOP_A)
+        elapsed = 0.0
+        while elapsed < POST_TIME:
+            if fault == 0:
+                fault = load_fault()
+            end
+            elapsed = elapsed+DT
+            sync()
+        end
+        write_output_integer_register(37, fault)
+        if fault == 0:
+            write_output_integer_register(36, 7)
+        else:
+            write_output_integer_register(36, 99)
+            textmsg("SPIRAL SEARCH ABORTED, FAULT ", fault)
+        end
+    end
+end

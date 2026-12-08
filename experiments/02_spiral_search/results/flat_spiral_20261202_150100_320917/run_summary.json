@@ -1,0 +1,10 @@
+{
+    "mode": "flat_spiral",
+    "outcome": "ERROR",
+    "controller_acknowledged": false,
+    "controller_terminal_state_received": false,
+    "final_state": null,
+    "final_fault": null,
+    "error": "Controller did not acknowledge start",
+    "samples": 7002
+}

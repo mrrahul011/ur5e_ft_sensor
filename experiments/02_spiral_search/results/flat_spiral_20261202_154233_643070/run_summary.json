@@ -1,0 +1,12 @@
+{
+    "mode": "flat_spiral",
+    "settle_mode": "timed_position",
+    "outcome": "CONTROLLER_ABORT",
+    "controller_acknowledged": true,
+    "controller_terminal_state_received": true,
+    "final_state": 99,
+    "final_fault": 27,
+    "hole_found": false,
+    "error": null,
+    "samples": 9341
+}
