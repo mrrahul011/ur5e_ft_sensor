@@ -1,0 +1,4 @@
+sec zero_sensor():
+    zero_ftsensor()
+    textmsg("Force/Torque sensor zeroed")
+end

@@ -1,0 +1,25 @@
+{
+    "robot_ip": "192.168.2.7",
+    "script_port": 30002,
+    "rtde_frequency": 500,
+    "approach_direction": [
+        0.0,
+        0.0,
+        -1.0
+    ],
+    "approach_velocity_m_s": 0.0005,
+    "contact_threshold_n": 5.0,
+    "max_displacement_m": 0.1,
+    "timeout_s": 120.0,
+    "acceleration_m_s2": 0.05,
+    "stop_deceleration_m_s2": 0.5,
+    "abort_force_n": 15.0,
+    "abort_lateral_force_n": 8.0,
+    "abort_torque_nm": 1.0,
+    "baseline_duration_s": 5.0,
+    "post_contact_duration_s": 2.0,
+    "max_baseline_mean_n": 1.0,
+    "max_baseline_std_n": 0.5,
+    "verified_3pe_status_bit": true,
+    "dry_run_displacement_m": 0.001
+}

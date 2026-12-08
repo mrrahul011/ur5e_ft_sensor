@@ -1,0 +1,2 @@
+trial,final_status,contact_detected,threshold_n,commanded_velocity_mm_s,rtde_mean_hz,max_sample_gap_ms,max_force_norm_n,max_torque_norm_nm
+dry-run_001_20261202_115236_410052,31,False,5.0,1.0,492.6470588235091,4.000000000814907,0.8798831074805401,0.01947204083221714

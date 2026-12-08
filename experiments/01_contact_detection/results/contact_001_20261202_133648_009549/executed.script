@@ -1,0 +1,166 @@
+def contact_detection():
+
+    direction = [0.000000000, 0.000000000, -1.000000000]
+
+    velocity = 0.001000000
+    threshold = 5.000000000
+    max_distance = 0.010000000
+    timeout = 12.000000000
+
+    acceleration = 0.050000000
+    deceleration = 0.500000000
+
+    abort_force = 15.000000000
+    abort_torque = 1.000000000
+    abort_lateral = 8.000000000
+
+    dt = get_steptime()
+
+    write_output_integer_register(36, 0)
+    write_output_float_register(36, 0.0)
+    write_output_float_register(37, 0.0)
+    write_output_float_register(38, 0.0)
+
+    start_pose = get_actual_tcp_pose()
+
+    start_time = time(0)
+    elapsed = 0.0
+    reason = 0
+
+    command = [
+        direction[0] * velocity,
+        direction[1] * velocity,
+        direction[2] * velocity,
+        0.0, 0.0, 0.0
+    ]
+
+    write_output_integer_register(36, 20)
+
+    while reason == 0:
+
+        current_time = time(0)
+        elapsed = (current_time.sec - start_time.sec) + (current_time.nanosec - start_time.nanosec) / 1000000000.0
+
+        pose_now = get_actual_tcp_pose()
+        wrench = get_tcp_force()
+
+        dx = pose_now[0] - start_pose[0]
+        dy = pose_now[1] - start_pose[1]
+        dz = pose_now[2] - start_pose[2]
+
+        displacement = sqrt(
+            dx*dx + dy*dy + dz*dz
+        )
+
+        projected_displacement = (
+            dx*direction[0] +
+            dy*direction[1] +
+            dz*direction[2]
+        )
+
+        fx = wrench[0]
+        fy = wrench[1]
+        fz = wrench[2]
+
+        tx = wrench[3]
+        ty = wrench[4]
+        tz = wrench[5]
+
+        force_norm = sqrt(
+            fx*fx + fy*fy + fz*fz
+        )
+
+        torque_norm = sqrt(
+            tx*tx + ty*ty + tz*tz
+        )
+
+        contact_force = -(
+            fx*direction[0] +
+            fy*direction[1] +
+            fz*direction[2]
+        )
+
+        lateral_squared = (
+            force_norm*force_norm -
+            contact_force*contact_force
+        )
+
+        if lateral_squared < 0:
+            lateral_squared = 0
+        end
+
+        lateral_force = sqrt(lateral_squared)
+
+        if force_norm >= abort_force:
+            reason = 24
+
+        elif torque_norm >= abort_torque:
+            reason = 25
+
+        elif lateral_force >= abort_lateral:
+            reason = 26
+
+        elif contact_force >= threshold:
+            reason = 21
+
+        elif displacement >= max_distance:
+            reason = 22
+
+        elif elapsed >= timeout:
+            reason = 23
+
+        end
+
+        if reason == 0:
+
+            speedl(command, acceleration, dt)
+
+
+        else:
+
+            write_output_float_register(
+                36, projected_displacement
+            )
+
+            write_output_float_register(
+                37, contact_force
+            )
+
+            write_output_integer_register(
+                36, reason
+            )
+
+            stopl(deceleration)
+
+        end
+
+    end
+
+    stop_pose = get_actual_tcp_pose()
+
+    stop_displacement = (
+        (stop_pose[0] - start_pose[0])*direction[0] +
+        (stop_pose[1] - start_pose[1])*direction[1] +
+        (stop_pose[2] - start_pose[2])*direction[2]
+    )
+
+    write_output_float_register(
+        38, stop_displacement
+    )
+
+    if reason == 21:
+        write_output_integer_register(36, 30)
+        textmsg("CONTACT DETECTED")
+
+    elif reason == 22 or reason == 23:
+        write_output_integer_register(36, 31)
+        textmsg("NO CONTACT - TRAVEL OR TIME LIMIT")
+
+    else:
+        write_output_integer_register(36, 32)
+        textmsg("EXPERIMENT ABORTED", reason)
+    end
+
+    sleep(2.000000000)
+
+end

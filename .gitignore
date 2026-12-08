@@ -1,0 +1,19 @@
+# Not part of this repository
+presentation/
+UR_Robotiq */
+experiments/02_spiral_search/
+experiments/02_spiral_search copy/
+requirements.txt
+*.pdf
+
+# Large raw telemetry (kept locally only)
+experiments/01_contact_detection/results/**/telemetry.csv
+experiments/01_contact_detection/results/**/baseline.csv
+
+# Backups and caches
+*.bak
+*.save
+*.pre_regulated
+__pycache__/
+*.pyc
+.vscode/

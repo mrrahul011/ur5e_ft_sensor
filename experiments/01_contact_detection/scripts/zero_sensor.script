@@ -1,0 +1,15 @@
+def zero_sensor():
+
+    write_output_integer_register(36, 10)
+
+    sleep(1.0)
+
+    zero_ftsensor()
+
+    sleep(0.5)
+
+    write_output_integer_register(36, 11)
+
+    textmsg("FT sensor zeroing completed")
+
+end

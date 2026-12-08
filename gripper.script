@@ -1,0 +1,31 @@
+def gripper_test():
+
+    rq_activate_and_wait()
+
+    rq_open_and_wait()
+    sleep(5.0)
+
+    zero_ftsensor()
+    sleep(2.0)
+
+    i = 0
+
+    while i < 10:
+
+        textmsg("Gripper closing, cycle: ", i)
+
+        rq_close_and_wait()
+        sleep(3.0)
+
+        textmsg("Gripper opening, cycle: ", i)
+
+        rq_open_and_wait()
+        sleep(3.0)
+
+        i = i + 1
+
+    end
+
+    textmsg("Gripper test completed")
+
+end
